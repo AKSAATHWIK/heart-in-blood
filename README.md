@@ -10,7 +10,7 @@ All the movement and every pixel of the heart come from [`heart.blood`](heart.bl
 
 ## Who wrote it
 
-[Saanora Code](https://saanora.com/product/code), our coding agent, wrote the heart and the page in four rounds. It did not write the requests, the language notes in [`AGENTS.md`](AGENTS.md), the build scripts here, this README, or one line of spacing in the CSS. The requests are in [`PROMPTS.md`](PROMPTS.md), word for word.
+[Saanora Code](https://saanora.com/product/code), our coding agent, wrote the heart and the page in four rounds. On GitHub its work is credited to [@SaanoraLabs](https://github.com/SaanoraLabs). It did not write the requests, the language notes in [`AGENTS.md`](AGENTS.md), the build scripts here, this README, or one line of spacing in the CSS. The requests are in [`PROMPTS.md`](PROMPTS.md), word for word.
 
 What went wrong on the way:
 
