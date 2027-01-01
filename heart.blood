@@ -1,0 +1,392 @@
+namespace heart
+
+@derive(Copy)
+@repr(C)
+pub struct Cell {
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+    pub hx: f32
+    pub hy: f32
+    pub size: f32
+    pub height: f32
+    pub phase: f32
+    pub tilt: f32
+    pub kind: f32
+    pub prog: f32
+    pub lat: f32
+    pub shade: f32
+    pub tilt_i: f32
+    pub size_i: f32
+}
+
+// A tiny random number maker: same seed, same numbers.
+fn rand(mut seed: u32) -> f32 {
+    seed = seed ^ (seed << 13)
+    seed = seed ^ (seed >> 17)
+    seed = seed ^ (seed << 5)
+    (seed >> 8).to_f32() / 16777216.0
+}
+
+// Classic heart implicit curve: (x^2 + y^2 - 1)^3 - x^2 y^3 <= 0
+fn heart_inside(nx: f32, ny: f32) -> bool {
+    let a = nx * nx + ny * ny - 1.0
+    a * a * a - nx * nx * ny * ny * ny <= 0.0
+}
+
+// 12 shades: #4E0410 -> #8A0A1C -> #E3122B -> #FF4A55. Returns packed rgb.
+fn shade_base(s: u32) -> u32 {
+    let t = s.to_f32() / 11.0
+    let r: f32 = 0.0
+    let g: f32 = 0.0
+    let b: f32 = 0.0
+    if t < 0.36 {
+        let u = t / 0.36
+        r = std.f32.lerp(78.0, 138.0, u)
+        g = std.f32.lerp(4.0, 10.0, u)
+        b = std.f32.lerp(16.0, 28.0, u)
+    } else {
+        if t < 0.72 {
+            let u = (t - 0.36) / 0.36
+            r = std.f32.lerp(138.0, 227.0, u)
+            g = std.f32.lerp(10.0, 18.0, u)
+            b = std.f32.lerp(28.0, 43.0, u)
+        } else {
+            let u = (t - 0.72) / 0.28
+            r = std.f32.lerp(227.0, 255.0, u)
+            g = std.f32.lerp(18.0, 74.0, u)
+            b = std.f32.lerp(43.0, 85.0, u)
+        }
+    }
+    (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32()
+}
+
+// Build the sprite buffer once: 4 sizes x 12 shades x 8 tilts, 40x40 each.
+// Shadow is baked into each cell picture, so a cell is drawn once.
+// Layout: ((size_idx * 12 + shade) * 8 + tilt) * 1600 + py * 40 + px
+// Spans layout: ((size_idx * 12 + shade) * 8 + tilt) * 160 + py * 4 + {0,1,2,3}
+// {0,1} = [start, end) of the solid (alpha 255) part of the row.
+// {2,3} = [start, end) of the non-transparent part of the row.
+@overflow(wrap)
+@export("make_sprites")
+pub fn make_sprites(mut sprites: [u32], mut spans: [u32]) {
+    for si in 0..4 {
+        let r: f32 = 5.0
+        if si == 1 { r = 7.0 }
+        if si == 2 { r = 9.0 }
+        if si == 3 { r = 11.0 }
+        for shade in 0..12 {
+            let packed = shade_base(shade.to_u32())
+            let br = ((packed >> 16) & 255).to_f32()
+            let bg = ((packed >> 8) & 255).to_f32()
+            let bb = (packed & 255).to_f32()
+            for ti in 0..8 {
+                let tilt = (ti.to_f32() + 0.5) * 0.3927
+                let ct = std.f32.cos(tilt)
+                let st = std.f32.sin(tilt)
+                let base = ((si * 12 + shade) * 8 + ti) * 1600
+                let sbase = ((si * 12 + shade) * 8 + ti) * 160
+                // Shadow pass: soft dark ellipse, down right.
+                let shx = r * 0.34
+                let shy = r * 0.44
+                let sr = r * 0.95
+                for py in 0..40 {
+                    for px in 0..40 {
+                        let dx = px.to_f32() + 0.5 - 20.0 - shx
+                        let dy = py.to_f32() + 0.5 - 20.0 - shy
+                        let lx = dx * ct + dy * st
+                        let ly = (-dx * st + dy * ct) * 1.35
+                        let d = std.f32.sqrt(lx * lx + ly * ly) / sr
+                        let a = std.f32.clamp((1.0 - d) * 3.2, 0.0, 1.0) * 0.40
+                        if a > 0.01 {
+                            sprites[base + py * 40 + px] = ((a * 255.0).to_u32() << 24) | 0x00100808
+                        } else {
+                            sprites[base + py * 40 + px] = 0
+                        }
+                    }
+                }
+                // Body pass: blend over the shadow.
+                for py in 0..40 {
+                    for px in 0..40 {
+                        let dx = px.to_f32() + 0.5 - 20.0
+                        let dy = py.to_f32() + 0.5 - 20.0
+                        let lx = dx * ct + dy * st
+                        let ly = (-dx * st + dy * ct) * 1.35
+                        let d = std.f32.sqrt(lx * lx + ly * ly) / r
+                        if d > 1.0 { continue }
+                        let edge = std.f32.clamp((1.0 - d) * r * 0.9, 0.0, 1.0)
+                        // Biconcave dip: darker in the middle.
+                        let dip = std.f32.smoothstep(0.15, 0.75, d)
+                        let shade_mul0 = 0.55 + 0.45 * dip
+                        // Light from the top left.
+                        let light = std.f32.clamp(0.5 - (dx + dy) / (r * 2.4), 0.0, 1.0)
+                        let shade_mul = shade_mul0 + light * 0.38
+                        let rr0 = std.f32.clamp(br * shade_mul, 0.0, 255.0)
+                        let gg0 = std.f32.clamp(bg * shade_mul, 0.0, 255.0)
+                        let bb0 = std.f32.clamp(bb * shade_mul, 0.0, 255.0)
+                        // Small pale light at the top left.
+                        let spec = std.f32.smoothstep(0.60, 0.95, light) * (1.0 - d * d)
+                        let rr = std.f32.lerp(rr0, 255.0, spec * 0.72)
+                        let gg = std.f32.lerp(gg0, 179.0, spec * 0.72)
+                        let bb2 = std.f32.lerp(bb0, 174.0, spec * 0.72)
+                        let at = base + py * 40 + px
+                        let dst = sprites[at]
+                        let da = ((dst >> 24) & 255).to_f32() / 255.0
+                        let inv = 1.0 - edge
+                        let out_a = edge + da * inv
+                        if out_a <= 0.001 { continue }
+                        let dr = ((dst & 255).to_f32() * da * inv + rr * edge) / out_a
+                        let dg = (((dst >> 8) & 255).to_f32() * da * inv + gg * edge) / out_a
+                        let db = (((dst >> 16) & 255).to_f32() * da * inv + bb2 * edge) / out_a
+                        sprites[at] = ((out_a * 255.0).to_u32() << 24) | (db.to_u32() << 16) | (dg.to_u32() << 8) | dr.to_u32()
+                    }
+                }
+                // Row spans: where the solid part starts and ends,
+                // and where the non-transparent part starts and ends.
+                for py in 0..40 {
+                    let start: u32 = 40
+                    let end: u32 = 0
+                    let nstart: u32 = 40
+                    let nend: u32 = 0
+                    for px in 0..40 {
+                        let a = (sprites[base + py * 40 + px] >> 24) & 255
+                        if a > 0 {
+                            if px.to_u32() < nstart { nstart = px.to_u32() }
+                            if px.to_u32() + 1 > nend { nend = px.to_u32() + 1 }
+                        }
+                        if a == 255 {
+                            if px.to_u32() < start { start = px.to_u32() }
+                            if px.to_u32() + 1 > end { end = px.to_u32() + 1 }
+                        }
+                    }
+                    if start > end {
+                        start = 0
+                        end = 0
+                    }
+                    if nstart > nend {
+                        nstart = 0
+                        nend = 0
+                    }
+                    spans[sbase + py * 4] = start
+                    spans[sbase + py * 4 + 1] = end
+                    spans[sbase + py * 4 + 2] = nstart
+                    spans[sbase + py * 4 + 3] = nend
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+@export("seed_cells")
+pub fn seed_cells(mut cells: [Cell], width: f32, height: f32, cx: f32, cy: f32, scale: f32, r_lo: f32, r_hi: f32) {
+    let seed: u32 = 1234567
+    let home_count: u64 = 7000
+    let placed: u64 = 0
+    let radius = scale * 1.14
+    while placed < home_count {
+        let nx = rand(mut seed) * 2.4 - 1.2
+        let ny = rand(mut seed) * 2.5 - 1.15
+        if heart_inside(nx, ny) {
+            let i = placed
+            cells[i].hx = cx + nx * scale
+            cells[i].hy = cy - ny * scale
+            cells[i].x = cells[i].hx
+            cells[i].y = cells[i].hy
+            cells[i].vx = 0.0
+            cells[i].vy = 0.0
+            let d = std.f32.sqrt(nx * nx + ny * ny)
+            let t = std.f32.clamp(d / 1.15, 0.0, 1.0)
+            let h = 1.0 - std.f32.smoothstep(0.05, 1.0, t)
+            cells[i].height = h * std.f32.sqrt(h + 0.001)
+            cells[i].size = r_lo + rand(mut seed) * (r_hi - r_lo)
+            cells[i].phase = rand(mut seed) * 6.2832
+            cells[i].tilt = rand(mut seed) * 3.1416
+            // One cell in three is a back cell: never bursts, drawn first.
+            if rand(mut seed) < 0.333 {
+                cells[i].kind = 2.0
+            } else {
+                cells[i].kind = 0.0
+            }
+            cells[i].prog = 0.0
+            cells[i].lat = 0.0
+            // Light and shade are worked out once, here, not per frame.
+            let light = std.f32.clamp(0.5 - ((cells[i].hx - cx) + (cells[i].hy - cy)) / (2.0 * radius), 0.0, 1.0)
+            let brightness = cells[i].height * 0.62 + light * 0.38
+            let b2 = if cells[i].kind > 1.5 { brightness * 0.45 } else { brightness }
+            cells[i].shade = std.f32.clamp(std.f32.floor(b2 * 11.99), 0.0, 11.0)
+            cells[i].tilt_i = std.f32.clamp(std.f32.floor(cells[i].tilt * 2.5465), 0.0, 7.0)
+            let size_i: f32 = 0.0
+            if cells[i].size >= 6.0 { size_i = 1.0 }
+            if cells[i].size >= 8.0 { size_i = 2.0 }
+            if cells[i].size >= 10.0 { size_i = 3.0 }
+            cells[i].size_i = size_i
+            placed = placed + 1
+        }
+    }
+    // Sort once: back cells first, then by height low to high.
+    for i in 1..cells.len() {
+        let key = cells[i]
+        let j = i
+        while j > 0 {
+            let a = cells[j - 1]
+            let oa: f32 = if a.kind > 1.5 { 0.0 } else { 1.0 }
+            let ob: f32 = if key.kind > 1.5 { 0.0 } else { 1.0 }
+            let swap = oa > ob || (oa == ob && a.height > key.height)
+            if !swap { break }
+            cells[j] = cells[j - 1]
+            j = j - 1
+        }
+        cells[j] = key
+    }
+}
+
+// Lub-dub envelope: strong squeeze, smaller one, then rest. phase in [0,1).
+fn beat_env(phase: f32) -> f32 {
+    let d1 = phase - 0.12
+    let d2 = phase - 0.34
+    let lub = std.f32.exp(-(d1 * d1) / 0.0018)
+    let dub = 0.55 * std.f32.exp(-(d2 * d2) / 0.0032)
+    lub + dub
+}
+
+@overflow(wrap)
+@export("tick")
+pub fn tick(mut cells: [Cell], width: f32, height: f32, cx: f32, cy: f32, scale: f32, phase: f32, time: f32, burst_x: f32, burst_y: f32, burst_power: f32, calm: f32) {
+    let amp = std.f32.lerp(1.0, 0.35, calm)
+    for i in 0..cells.len() {
+        // Home cell: spring toward beat-scaled home, outer cells lag.
+        let ox = cells[i].hx - cx
+        let oy = cells[i].hy - cy
+        let od = std.f32.sqrt(ox * ox + oy * oy)
+        let lag = od * 0.00045
+        let env_i = beat_env(phase - lag)
+        let env_late = beat_env(phase - lag - 0.20)
+        let squeeze = 1.0 - 0.08 * env_i * amp + 0.05 * env_late * amp
+        let hx = cx + ox * squeeze
+        let hy = cy + oy * squeeze
+        let dx = hx - cells[i].x
+        let dy = hy - cells[i].y
+        cells[i].vx = cells[i].vx + dx * 0.055
+        cells[i].vy = cells[i].vy + dy * 0.055
+        // Gentle liquid swirl.
+        let sw = std.f32.sin(time * 0.7 + cells[i].phase + cells[i].y * 0.011)
+        let sw2 = std.f32.cos(time * 0.6 + cells[i].phase * 1.7 + cells[i].x * 0.009)
+        cells[i].vx = cells[i].vx + sw * 0.045
+        cells[i].vy = cells[i].vy + sw2 * 0.045
+        // Burst from pointer: front cells only, back layer holds.
+        if burst_power > 0.01 && cells[i].kind < 0.5 {
+            let bx = cells[i].x - burst_x
+            let by = cells[i].y - burst_y
+            let bd = std.f32.sqrt(bx * bx + by * by) + 0.001
+            if bd < 230.0 {
+                let f = burst_power * (1.0 - bd / 230.0) * 4.2
+                cells[i].vx = cells[i].vx + (bx / bd) * f
+                cells[i].vy = cells[i].vy + (by / bd) * f
+            }
+        }
+        cells[i].vx = cells[i].vx * 0.90
+        cells[i].vy = cells[i].vy * 0.90
+        cells[i].x = cells[i].x + cells[i].vx
+        cells[i].y = cells[i].y + cells[i].vy
+    }
+}
+
+@overflow(wrap)
+@export("draw")
+pub fn draw(cells: [Cell], sprites: [u32], spans: [u32], mut pixels: [u32], width: u32, height: u32, cx: f32, cy: f32, scale: f32, burst_power: f32, phase: f32, calm: f32) {
+    // Heart bounding box in pixels, at the largest beat plus 40 pixels.
+    let beat_max: f32 = 1.1
+    let bx0 = std.f32.floor(cx - 1.25 * scale * beat_max).to_i32() - 40
+    let bx1 = std.f32.floor(cx + 1.25 * scale * beat_max).to_i32() + 40
+    let by0 = std.f32.floor(cy - 1.15 * scale * beat_max).to_i32() - 40
+    let by1 = std.f32.floor(cy + 1.30 * scale * beat_max).to_i32() + 40
+    let w_i = width.to_i32()
+    let h_i = height.to_i32()
+    let cx0 = if bx0 < 0 { 0 } else { bx0 }
+    let cy0 = if by0 < 0 { 0 } else { by0 }
+    let cx1 = if bx1 > w_i { w_i } else { bx1 }
+    let cy1 = if by1 > h_i { h_i } else { by1 }
+    if burst_power > 0.01 {
+        // Burst can throw cells far: clear everything.
+        for i in 0..pixels.len() { pixels[i] = 0xFFE3F1FF }
+    } else {
+        // Clear only the rectangle the heart needs.
+        for py in cy0..cy1 {
+            let row = py.to_u64() * width.to_u64()
+            for px in cx0..cx1 {
+                pixels[row + px.to_u64()] = 0xFFE3F1FF
+            }
+        }
+    }
+    // Deep red silhouette behind everything: 8% smaller than the cells,
+    // scaled by the same beat, so it never shows outside them.
+    let amp = std.f32.lerp(1.0, 0.35, calm)
+    let env = beat_env(phase)
+    let env_late = beat_env(phase - 0.20)
+    let squeeze = 1.0 - 0.08 * env * amp + 0.05 * env_late * amp
+    let sil_scale = scale * 0.92 * squeeze
+    for py in cy0..cy1 {
+        let ny = (cy - (py.to_f32() + 0.5)) / sil_scale
+        let row = py.to_u64() * width.to_u64()
+        for px in cx0..cx1 {
+            let nx = ((px.to_f32() + 0.5) - cx) / sil_scale
+            if heart_inside(nx, ny) {
+                let d = std.f32.sqrt(nx * nx + ny * ny) / 1.15
+                let t = std.f32.clamp(d, 0.0, 1.0)
+                let rr = std.f32.lerp(122.0, 62.0, t).to_u32()
+                let gg = std.f32.lerp(10.0, 3.0, t).to_u32()
+                let bb = std.f32.lerp(26.0, 13.0, t).to_u32()
+                pixels[row + px.to_u64()] = 0xFF000000 | (bb << 16) | (gg << 8) | rr
+            }
+        }
+    }
+    for c in cells {
+        let shade = c.shade.to_u32()
+        let tilt_i = c.tilt_i.to_u32()
+        let size_i = c.size_i.to_u32()
+        let base = (((size_i * 12 + shade) * 8 + tilt_i) * 1600).to_u64()
+        let sbase = (((size_i * 12 + shade) * 8 + tilt_i) * 160).to_u64()
+        let x0 = std.f32.floor(c.x).to_i32() - 20
+        let y0 = std.f32.floor(c.y).to_i32() - 20
+        for py in 0..40 {
+            let dy = y0 + py.to_i32()
+            if dy < 0 || dy >= h_i { continue }
+            let row = dy.to_u64() * width.to_u64()
+            let srow = sbase + py * 4
+            let span_start = spans[srow].to_i32()
+            let span_end = spans[srow + 1].to_i32()
+            let nz0 = spans[srow + 2].to_i32()
+            let nz1 = spans[srow + 3].to_i32()
+            if nz0 >= nz1 { continue }
+            // Clamp the column range to the canvas once per row.
+            let p_lo = nz0
+            let p_hi = nz1
+            if x0 + p_lo < 0 { p_lo = -x0 }
+            if x0 + p_hi > w_i { p_hi = w_i - x0 }
+            for px in p_lo..p_hi {
+                let dx = x0 + px
+                let src = sprites[base + py * 40 + px.to_u64()]
+                let a = (src >> 24) & 255
+                let at = row + dx.to_u64()
+                // Solid middle of the row: copy straight, no blending.
+                if px >= span_start && px < span_end {
+                    pixels[at] = 0xFF000000 | (src & 0x00FFFFFF)
+                    continue
+                }
+                if a == 255 {
+                    pixels[at] = 0xFF000000 | (src & 0x00FFFFFF)
+                    continue
+                }
+                let af = a.to_f32() / 255.0
+                let inv = 1.0 - af
+                let dst = pixels[at]
+                let dr = ((src & 255).to_f32() * af + (dst & 255).to_f32() * inv).to_u32()
+                let dg = (((src >> 8) & 255).to_f32() * af + ((dst >> 8) & 255).to_f32() * inv).to_u32()
+                let db = (((src >> 16) & 255).to_f32() * af + ((dst >> 16) & 255).to_f32() * inv).to_u32()
+                pixels[at] = 0xFF000000 | (db << 16) | (dg << 8) | dr
+            }
+        }
+    }
+}

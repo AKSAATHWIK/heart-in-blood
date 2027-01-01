@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A heart, written in Blood. — Saanora Code</title>
+<meta name="description" content="A beating heart made of thousands of blood cells, every pixel drawn by 26 KB of Blood, a new language.">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="https://saanora.com/product/code">
+    <img src="logo.svg" alt="" width="26" height="26">
+    <span>Saanora Code</span>
+  </a>
+  <a class="try-link" href="https://saanora.com/code">Try it free</a>
+</header>
+
+<main class="stage">
+  <h1 class="headline">A heart,<br>written in Blood.</h1>
+
+  <button class="heart-button" id="heartButton" aria-label="Raise the heart rate">
+    <canvas id="heartCanvas"></canvas>
+    <span class="hint" id="hint">Click it.</span>
+  </button>
+
+  <div class="pulse">
+    <div class="bpm-row"><span class="bpm" id="bpm">64</span><span class="bpm-unit">beats a minute</span></div>
+    <p class="pulse-line" id="pulseLine" aria-live="polite">Resting.</p>
+  </div>
+
+  <div class="foot">
+    <p class="foot-line">Written by Saanora Code. Every pixel is <span id="wasmSize">26 KB</span> of Blood.</p>
+    <a class="code-link" href="heart.blood.txt"><span>Read the code</span></a>
+  </div>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
